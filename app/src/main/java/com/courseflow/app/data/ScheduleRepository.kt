@@ -3,6 +3,7 @@ package com.courseflow.app.data
 import android.content.Context
 import com.courseflow.app.model.CourseSession
 import com.courseflow.app.model.PeriodDefinition
+import com.courseflow.app.model.ScheduleDayOverride
 import com.courseflow.app.model.ScheduleState
 import com.courseflow.app.model.SemesterConfig
 import com.courseflow.app.model.WeekPattern
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalDate
 
 class ScheduleRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -73,12 +75,21 @@ private fun ScheduleState.withEveningPeriods(): ScheduleState {
 }
 
 internal fun ScheduleState.toJson() = JSONObject().apply {
-    put("schemaVersion", 2)
+    put("schemaVersion", 3)
     put("config", JSONObject().apply {
         put("name", config.name)
         put("startDate", config.startDate)
         put("totalWeeks", config.totalWeeks)
         put("continuousTeaching", config.continuousTeaching)
+        put("usePublicHolidays", config.usePublicHolidays)
+        put("dayOverrides", JSONArray().apply {
+            config.dayOverrides.forEach { adjustment ->
+                put(JSONObject().apply {
+                    put("date", adjustment.date)
+                    put("replacementDate", adjustment.replacementDate ?: JSONObject.NULL)
+                })
+            }
+        })
         put("periods", JSONArray().apply {
             config.periods.forEach { period ->
                 put(JSONObject().apply {
@@ -109,7 +120,7 @@ internal fun ScheduleState.toJson() = JSONObject().apply {
     })
 }
 
-internal fun JSONObject.toScheduleState(): ScheduleState {
+internal fun JSONObject.toScheduleState(strictDayOverrides: Boolean = false): ScheduleState {
     val configJson = getJSONObject("config")
     val periodsJson = configJson.getJSONArray("periods")
     val periods = (0 until periodsJson.length()).map { index ->
@@ -136,16 +147,53 @@ internal fun JSONObject.toScheduleState(): ScheduleState {
             )
         }
     }
+    val config = SemesterConfig(
+        name = configJson.getString("name"),
+        startDate = configJson.getString("startDate"),
+        totalWeeks = configJson.getInt("totalWeeks"),
+        continuousTeaching = configJson.optBoolean("continuousTeaching", false),
+        usePublicHolidays = configJson.optBoolean("usePublicHolidays", true),
+        periods = periods,
+    )
     return ScheduleState(
-        SemesterConfig(
-            name = configJson.getString("name"),
-            startDate = configJson.getString("startDate"),
-            totalWeeks = configJson.getInt("totalWeeks"),
-            continuousTeaching = configJson.optBoolean("continuousTeaching", false),
-            periods = periods,
-        ),
+        config.copy(dayOverrides = configJson.readDayOverrides(config, strictDayOverrides)),
         courses,
     )
+}
+
+/** Corrupt local overrides must not discard the saved courses; shares use strict parsing. */
+private fun JSONObject.readDayOverrides(config: SemesterConfig, strict: Boolean): List<ScheduleDayOverride> {
+    if (!has("dayOverrides")) return emptyList()
+    val rows = optJSONArray("dayOverrides")
+    if (rows == null) {
+        require(!strict) { "课表调休设置格式无效" }
+        return emptyList()
+    }
+    require(!strict || rows.length() <= 366) { "课表调休设置过多，最多支持366条" }
+    val semesterStart = runCatching { LocalDate.parse(config.startDate); config.monday() }.getOrNull()
+    if (semesterStart == null || config.totalWeeks !in 1..30) {
+        require(!strict) { "课表学期日期或总周数无效" }
+        return emptyList()
+    }
+    val semesterEnd = semesterStart.plusWeeks(config.totalWeeks.toLong()).minusDays(1)
+    val dates = mutableSetOf<String>()
+    return (0 until minOf(rows.length(), 366)).mapNotNull { index ->
+        val parsed = runCatching {
+            val row = rows.getJSONObject(index)
+            val date = row.getString("date")
+            require(date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) { "调休日期须使用 YYYY-MM-DD 格式" }
+            val actualDate = LocalDate.parse(date)
+            require(actualDate in semesterStart..semesterEnd) { "调休日期不在本学期范围内" }
+            val replacementDate = if (!row.has("replacementDate") || row.isNull("replacementDate")) null
+                else row.getString("replacementDate").also { source ->
+                    require(source.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) { "补课来源日期须使用 YYYY-MM-DD 格式" }
+                    require(LocalDate.parse(source) in semesterStart..semesterEnd) { "补课来源日期不在本学期范围内" }
+                }
+            require(dates.add(date)) { "同一天存在重复的调休设置" }
+            ScheduleDayOverride(date, replacementDate)
+        }
+        if (strict) parsed.getOrThrow() else parsed.getOrNull()
+    }
 }
 
 private fun sampleState(): ScheduleState {

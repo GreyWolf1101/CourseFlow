@@ -57,7 +57,7 @@ object ScheduleShareCodec {
             }
             out.toString("UTF-8")
         }
-        val state = JSONObject(json).toScheduleState()
+        val state = JSONObject(json).toScheduleState(strictDayOverrides = true)
         validate(state)
         return ParsedSchedule(state.courses.map { it.copy(id = UUID.randomUUID().toString()) }, config = state.config)
     }
@@ -116,6 +116,16 @@ object ScheduleShareCodec {
         val config = state.config
         LocalDate.parse(config.startDate)
         require(config.totalWeeks in 1..30) { "课表学期总周数为${config.totalWeeks}，当前支持1—30周" }
+        require(config.dayOverrides.size <= 366) { "课表调休设置过多，最多支持366条" }
+        require(config.dayOverrides.map { it.date }.distinct().size == config.dayOverrides.size) { "同一天存在重复的调休设置" }
+        val semesterStart = config.monday()
+        val semesterEnd = semesterStart.plusWeeks(config.totalWeeks.toLong()).minusDays(1)
+        config.dayOverrides.forEach { adjustment ->
+            require(dayOverrideDate(adjustment.date) in semesterStart..semesterEnd) { "调休日期不在本学期范围内" }
+            adjustment.replacementDate?.let { source ->
+                require(dayOverrideDate(source) in semesterStart..semesterEnd) { "补课来源日期不在本学期范围内" }
+            }
+        }
         require(config.periods.size in 1..30) { "课表上课时间配置为${config.periods.size}节，当前支持1—30节" }
         require(config.periods.map { it.index } == (1..config.periods.size).toList()) { "上课节次不连续，请先修正源课表" }
         config.periods.forEach { LocalTime.parse(it.startTime); require(it.durationMinutes in 1..240) { "上课时间无效" } }
@@ -125,5 +135,10 @@ object ScheduleShareCodec {
                 it.startPeriod in 1..config.periods.size && it.periodSpan >= 1 && it.startPeriod.toLong() + it.periodSpan - 1 <= config.periods.size &&
                 it.startWeek in 1..config.totalWeeks && it.endWeek in it.startWeek..config.totalWeeks) { "课程“${it.name.take(30)}”的星期、节次或周数无效" }
         }
+    }
+
+    private fun dayOverrideDate(value: String): LocalDate {
+        require(value.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) { "调休日期须使用 YYYY-MM-DD 格式" }
+        return runCatching { LocalDate.parse(value) }.getOrElse { throw IllegalArgumentException("调休日期无效：$value", it) }
     }
 }

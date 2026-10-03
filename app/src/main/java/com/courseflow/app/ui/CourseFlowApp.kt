@@ -119,6 +119,10 @@ import com.courseflow.app.model.resizePeriods
 import com.courseflow.app.model.periodValidationError
 import com.courseflow.app.model.PeriodDefinition
 import com.courseflow.app.model.SemesterConfig
+import com.courseflow.app.model.ScheduleState
+import com.courseflow.app.model.ScheduleCalendar
+import com.courseflow.app.model.ScheduleDayKind
+import com.courseflow.app.model.ScheduleDayPlan
 import com.courseflow.app.model.WeekPattern
 import com.courseflow.app.ui.theme.Coral
 import com.courseflow.app.ui.theme.Ink
@@ -128,6 +132,7 @@ import com.courseflow.app.update.InstallLaunchResult
 import com.courseflow.app.update.ReleaseInfo
 import com.courseflow.app.update.UpdateCheckResult
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.snapshotFlow
 import java.time.LocalDate
@@ -159,12 +164,13 @@ private val courseColors = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CourseFlowApp(repository: ScheduleRepository) {
+fun CourseFlowApp(repository: ScheduleRepository, todayOverride: LocalDate? = null) {
     val state by repository.state.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val importer = remember { CourseImportService(context) }
     val scope = rememberCoroutineScope()
-    val currentWeek = state.config.weekFor()
+    val today = todayOverride ?: rememberCurrentDate()
+    val currentWeek = state.config.weekFor(today)
 
     var selectedWeek by rememberSaveable { mutableIntStateOf(currentWeek) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
@@ -218,6 +224,7 @@ fun CourseFlowApp(repository: ScheduleRepository) {
                 modifier = Modifier.padding(padding),
                 config = state.config,
                 courses = state.courses,
+                today = today,
                 week = selectedWeek,
                 currentWeek = currentWeek,
                 onWeekChange = { selectedWeek = it.coerceIn(1, state.config.totalWeeks) },
@@ -399,6 +406,7 @@ private fun ScheduleHome(
     modifier: Modifier,
     config: SemesterConfig,
     courses: List<CourseSession>,
+    today: LocalDate,
     week: Int,
     currentWeek: Int,
     onWeekChange: (Int) -> Unit,
@@ -406,7 +414,8 @@ private fun ScheduleHome(
     onSlotClick: (Int, Int, Int) -> Unit,
     onSettings: () -> Unit,
 ) {
-    val today = LocalDate.now()
+    val schedule = ScheduleState(config, courses)
+    val todayPlan = ScheduleCalendar.day(schedule, today)
     var weekPickerOpen by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(
@@ -441,6 +450,12 @@ private fun ScheduleHome(
             onSelectWeek = { weekPickerOpen = true },
             onSettings = onSettings,
         )
+        TodayScheduleStatus(todayPlan, config.usePublicHolidays, onSettings)
+        if (config.usePublicHolidays && (1..7).any { config.dateFor(week, it).year !in com.courseflow.app.model.NationalHolidayCalendar.supportedYears }) {
+            Text("当前查看周的全国节假日安排尚未完整收录，请核对学校通知。",
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Spacer(Modifier.height(2.dp))
         Surface(
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
@@ -462,7 +477,7 @@ private fun ScheduleHome(
                     ScheduleGrid(
                         config = config,
                         week = pageWeek,
-                        courses = courses.filter { it.occursInWeek(pageWeek) },
+                        courses = courses,
                         today = today,
                         onCourseClick = onCourseClick,
                         onSlotClick = { day, period -> onSlotClick(day, period, pageWeek) },
@@ -482,6 +497,34 @@ private fun ScheduleHome(
                 scope.launch { pagerState.animateScrollToPage(it - 1) }
             },
         )
+    }
+}
+
+@Composable
+private fun rememberCurrentDate(): LocalDate {
+    var date by remember { mutableStateOf(LocalDate.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            date = LocalDate.now()
+            delay(30_000)
+        }
+    }
+    return date
+}
+
+@Composable
+private fun TodayScheduleStatus(plan: ScheduleDayPlan, usePublicHolidays: Boolean, onSettings: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .6f), shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(plan.summary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                if (usePublicHolidays && !plan.calendarSupported && plan.kind != ScheduleDayKind.OUTSIDE_SEMESTER) {
+                    Text("${plan.date.year}年全国节假日安排尚未收录，请核对学校通知，可手动设置。", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (plan.kind == ScheduleDayKind.MAKEUP_PENDING) TextButton(onClick = onSettings) { Text("设置补课") }
+        }
     }
 }
 
@@ -572,6 +615,7 @@ private fun ScheduleGrid(
     val headerHeight = 60.dp
     val railWidth = 50.dp
     val totalHeight = slotHeight * config.periods.size
+    val plans = (1..7).associateWith { day -> ScheduleCalendar.day(ScheduleState(config, courses), config.dateFor(week, day)) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val dayWidth = (maxWidth - railWidth) / 7f
         Row(Modifier.fillMaxWidth()) {
@@ -585,7 +629,7 @@ private fun ScheduleGrid(
                 Row {
                     (1..7).forEach { day ->
                         val date = config.dateFor(week, day)
-                        DayHeader(date, dayWidth, headerHeight, date == today)
+                        DayHeader(date, dayWidth, headerHeight, date == today, plans.getValue(day))
                     }
                 }
                 Row(Modifier.requiredHeight(totalHeight)) {
@@ -595,12 +639,13 @@ private fun ScheduleGrid(
                             height = totalHeight,
                             slotHeight = slotHeight,
                             periodCount = config.periods.size,
-                            courses = courses.filter { it.dayOfWeek == day },
+                            courses = plans.getValue(day).courses,
                             isToday = config.dateFor(week, day) == today,
                             onCourseClick = onCourseClick,
                             onSlotClick = { period -> onSlotClick(day, period) },
                             day = day,
                             week = week,
+                            dayPlan = plans.getValue(day),
                         )
                     }
                 }
@@ -610,18 +655,28 @@ private fun ScheduleGrid(
 }
 
 @Composable
-private fun DayHeader(date: LocalDate, width: Dp, height: Dp, isToday: Boolean) {
+private fun DayHeader(date: LocalDate, width: Dp, height: Dp, isToday: Boolean, plan: ScheduleDayPlan) {
     Box(Modifier.width(width).height(height), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("周${dayNames[date.dayOfWeek.value - 1]}", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("周${dayNames[date.dayOfWeek.value - 1]}", fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Surface(
                 color = if (isToday) Coral else Color.Transparent,
                 shape = CircleShape,
                 modifier = Modifier.height(28.dp).widthIn(min = 38.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("${date.monthValue}/${date.dayOfMonth}", fontSize = 10.sp, color = if (isToday) Ink else MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
+                    Text("${date.monthValue}/${date.dayOfMonth}", fontSize = 10.sp, lineHeight = 12.sp, color = if (isToday) Ink else MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
                 }
+            }
+            val status = when (plan.kind) {
+                ScheduleDayKind.HOLIDAY -> "放假"
+                ScheduleDayKind.MAKEUP_PENDING -> "调休待设置"
+                ScheduleDayKind.MAKEUP -> "补课"
+                ScheduleDayKind.REST -> "停课"
+                else -> null
+            }
+            Box(Modifier.height(12.dp), contentAlignment = Alignment.Center) {
+                status?.let { Text(it, fontSize = 8.sp, lineHeight = 10.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1) }
             }
         }
     }
@@ -655,6 +710,7 @@ private fun DayColumn(
     onSlotClick: (Int) -> Unit,
     day: Int,
     week: Int,
+    dayPlan: ScheduleDayPlan,
 ) {
     Box(
         Modifier.width(width).height(height)
@@ -665,9 +721,17 @@ private fun DayColumn(
             repeat(periodCount) { index ->
                 val occupied = courses.any { index + 1 in it.startPeriod until it.startPeriod + it.periodSpan }
                 Box(Modifier.height(slotHeight).fillMaxWidth().border(.5.dp, MaterialTheme.colorScheme.outlineVariant)
-                    .then(if (!occupied) Modifier.clickable(onClickLabel = "添加课程") { onSlotClick(index + 1) }
+                    .then(if (!occupied && dayPlan.kind == ScheduleDayKind.NORMAL) Modifier.clickable(onClickLabel = "添加课程") { onSlotClick(index + 1) }
                         .semantics { contentDescription = "第${week}周，周${dayNames[day - 1]}第${index + 1}节，添加课程" } else Modifier))
             }
+        }
+        if (dayPlan.kind in setOf(ScheduleDayKind.HOLIDAY, ScheduleDayKind.MAKEUP_PENDING, ScheduleDayKind.REST)) {
+            Text(when (dayPlan.kind) {
+                ScheduleDayKind.HOLIDAY -> "${dayPlan.holidayName.orEmpty()}\n放假"
+                ScheduleDayKind.MAKEUP_PENDING -> "调休\n待设置"
+                else -> "停课"
+            }, modifier = Modifier.fillMaxWidth().padding(top = 18.dp, start = 2.dp, end = 2.dp),
+                fontSize = 10.sp, lineHeight = 15.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         courses.forEach { course ->
             val style = courseColors[Math.floorMod(course.colorIndex, courseColors.size)]
@@ -1061,6 +1125,17 @@ private fun SettingsPage(
     var totalWeeks by remember(config) { mutableIntStateOf(config.totalWeeks) }
     var periods by remember(config) { mutableStateOf(config.periods) }
     var continuousTeaching by remember(config) { mutableStateOf(config.continuousTeaching) }
+    var usePublicHolidays by remember(config) { mutableStateOf(config.usePublicHolidays) }
+    var dayOverrides by remember(config) { mutableStateOf(config.dayOverrides) }
+    val draftConfig = config.copy(name = name.trim(), startDate = startDate.toString(), totalWeeks = totalWeeks,
+        periods = periods, continuousTeaching = continuousTeaching, usePublicHolidays = usePublicHolidays, dayOverrides = dayOverrides)
+    val semesterEnd = draftConfig.monday().plusWeeks(totalWeeks.toLong()).minusDays(1)
+    val calendarError = if (dayOverrides.any { override ->
+        val actual = runCatching { LocalDate.parse(override.date) }.getOrNull()
+        val source = override.replacementDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        actual == null || actual !in draftConfig.monday()..semesterEnd ||
+            (override.replacementDate != null && (source == null || source !in draftConfig.monday()..semesterEnd))
+    }) "部分补课或停课日期不在当前学期内，请修改或恢复自动安排后保存。" else null
     var batchOpen by remember { mutableStateOf(false) }
     val timeError = periodValidationError(periods)
     var editingPeriod by remember { mutableStateOf<PeriodDefinition?>(null) }
@@ -1076,7 +1151,7 @@ private fun SettingsPage(
                         Text("课表设置", style = MaterialTheme.typography.titleLarge)
                         Text("导入、课程、学期与上课时间", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    TextButton(onClick = { onSave(config.copy(name = name.trim(), startDate = startDate.toString(), totalWeeks = totalWeeks, periods = periods, continuousTeaching = continuousTeaching)) }, enabled = name.isNotBlank() && timeError == null) { Text("保存") }
+                    TextButton(onClick = { onSave(draftConfig) }, enabled = name.isNotBlank() && timeError == null && calendarError == null) { Text("保存") }
                 }
             }
         },
@@ -1115,6 +1190,12 @@ private fun SettingsPage(
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text("添加桌面小组件") }
             Text("也可以在首页点击空白时段，直接添加该时段的课程。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HolidaySettingsSection(draftConfig, onChange = {
+                usePublicHolidays = it.usePublicHolidays
+                dayOverrides = it.dayOverrides
+            })
+            calendarError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("课程管理", style = MaterialTheme.typography.headlineSmall)
             Text(if (courseCount == 0) "课表为空，点击首页空白时段即可添加课程。" else "共 $courseCount 条课程安排，可选择删除或清空整张课表。",

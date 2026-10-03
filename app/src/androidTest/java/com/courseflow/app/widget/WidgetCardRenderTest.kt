@@ -69,4 +69,44 @@ class WidgetCardRenderTest {
             assertEquals(View.VISIBLE,wide.findViewById<View>(R.id.widget_empty).visibility)
         }
     }
+
+    @Test fun holidaysPendingMakeupAndConfiguredMakeupRenderDistinctStatuses() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val holidayDate = LocalDate.of(2026, 10, 3)
+            val makeupDate = LocalDate.of(2026, 10, 10)
+            val holiday = ScheduleWidgetProvider.render(context, state, holidayDate, 320, 210)
+                .apply(context, FrameLayout(context))
+            assertTrue(holiday.findViewById<TextView>(R.id.widget_date).text.contains("国庆节"))
+            assertEquals("放假", holiday.findViewById<TextView>(R.id.widget_count).text.toString())
+            assertEquals(View.GONE, holiday.findViewById<View>(R.id.widget_grid).visibility)
+            assertTrue(holiday.findViewById<TextView>(R.id.widget_empty).text.contains("不用上课"))
+
+            ScheduleWidgetProvider.render(context, state, makeupDate, 320, 210).reapply(context, holiday)
+            assertEquals("待设置", holiday.findViewById<TextView>(R.id.widget_count).text.toString())
+            assertTrue(holiday.findViewById<TextView>(R.id.widget_empty).text.contains("待设置"))
+
+            val configured = state.copy(config = state.config.copy(
+                dayOverrides = listOf(ScheduleDayOverride(makeupDate.toString(), "2026-09-07")),
+            ))
+            ScheduleWidgetProvider.render(context, configured, makeupDate, 320, 210).reapply(context, holiday)
+            assertTrue(holiday.findViewById<TextView>(R.id.widget_date).text.contains("补9.7课"))
+            assertEquals("共4门课", holiday.findViewById<TextView>(R.id.widget_count).text.toString())
+            assertEquals(View.VISIBLE, holiday.findViewById<View>(R.id.widget_grid).visibility)
+            assertEquals(View.GONE, holiday.findViewById<View>(R.id.widget_empty).visibility)
+        }
+    }
+
+    @Test fun unsupportedHolidayYearHasVisibleWarningWhenCoursesArePresent() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val futureDate = LocalDate.of(2027, 9, 6)
+            val futureState = state.copy(config = state.config.copy(startDate = futureDate.toString()))
+            val widget = ScheduleWidgetProvider.render(context, futureState, futureDate, 320, 250)
+                .apply(context, FrameLayout(context))
+            assertEquals(View.VISIBLE, widget.findViewById<View>(R.id.widget_grid).visibility)
+            assertEquals(View.VISIBLE, widget.findViewById<View>(R.id.widget_more).visibility)
+            assertEquals("2027年节假日安排待更新", widget.findViewById<TextView>(R.id.widget_more).text.toString())
+        }
+    }
 }

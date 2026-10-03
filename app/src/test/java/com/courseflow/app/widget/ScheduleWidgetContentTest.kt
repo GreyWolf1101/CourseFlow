@@ -32,4 +32,99 @@ class ScheduleWidgetContentTest {
         assertEquals("08:00–09:50",ScheduleWidgetContent.time(custom,state.courses.first().copy(periodSpan=2)))
         assertEquals("第1—3节",ScheduleWidgetContent.time(custom,state.courses.first().copy(periodSpan=3)))
     }
+
+    @Test fun nationalDaySuppressesRegularCoursesAndShowsHoliday() {
+        val date = LocalDate.of(2026, 10, 3)
+        val holidayState = state.copy(
+            config = state.config.copy(totalWeeks = 20),
+            courses = listOf(CourseSession(name = "周六课", dayOfWeek = 6, startPeriod = 1)),
+        )
+        val plan = ScheduleCalendar.day(holidayState, date)
+        assertTrue(ScheduleWidgetContent.courses(holidayState, date).isEmpty())
+        assertEquals("国庆节", ScheduleWidgetContent.statusLabel(holidayState, plan))
+        assertEquals("放假", ScheduleWidgetContent.countLabel(plan))
+        assertEquals(plan.summary, ScheduleWidgetContent.emptyMessage(holidayState, date))
+        assertTrue(ScheduleWidgetContent.emptyMessage(holidayState, date).contains("国庆"))
+    }
+
+    @Test fun makeupWithoutSchoolNoticeIsPendingEvenIfWeekendHasCourses() {
+        val makeupState = state.copy(
+            config = state.config.copy(totalWeeks = 20),
+            courses = listOf(CourseSession(name = "周日课", dayOfWeek = 7, startPeriod = 1)),
+        )
+        val date = LocalDate.of(2026, 9, 20)
+        val plan = ScheduleCalendar.day(makeupState, date)
+        assertTrue(ScheduleWidgetContent.courses(makeupState, date).isEmpty())
+        assertEquals("调休", ScheduleWidgetContent.statusLabel(makeupState, plan))
+        assertEquals("待设置", ScheduleWidgetContent.countLabel(plan))
+        assertEquals(plan.summary, ScheduleWidgetContent.emptyMessage(makeupState, date))
+        assertNotEquals("今天没有课啦", ScheduleWidgetContent.emptyMessage(makeupState, date))
+    }
+
+    @Test fun schoolRestAndCombinedHolidayHaveShortDistinctLabels() {
+        val restState = state.copy(config = state.config.copy(
+            dayOverrides = listOf(ScheduleDayOverride(monday.toString())),
+        ))
+        val restPlan = ScheduleCalendar.day(restState, monday)
+        assertTrue(ScheduleWidgetContent.courses(restState, monday).isEmpty())
+        assertEquals("学校停课", ScheduleWidgetContent.statusLabel(restState, restPlan))
+        assertEquals("停课", ScheduleWidgetContent.countLabel(restPlan))
+        assertEquals(restPlan.summary, ScheduleWidgetContent.emptyMessage(restState, monday))
+
+        val combinedState = state.copy(config = state.config.copy(startDate = "2025-09-01", totalWeeks = 20))
+        val combinedPlan = ScheduleCalendar.day(combinedState, LocalDate.of(2025, 10, 1))
+        assertEquals("国庆/中秋", ScheduleWidgetContent.statusLabel(combinedState, combinedPlan))
+        assertEquals("放假", ScheduleWidgetContent.countLabel(combinedPlan))
+    }
+
+    @Test fun makeupUsesSourceDateWeekPatternInsteadOfTodayWeek() {
+        val date = LocalDate.of(2026, 10, 10) // Actual week 5; source date is week 2.
+        val makeupState = state.copy(config = state.config.copy(
+            totalWeeks = 20,
+            dayOverrides = listOf(ScheduleDayOverride(date.toString(), "2026-09-14")),
+        ))
+        val plan = ScheduleCalendar.day(makeupState, date)
+        assertEquals(listOf("双周课"), ScheduleWidgetContent.courses(makeupState, date).map { it.name })
+        assertEquals("补9.14课", ScheduleWidgetContent.statusLabel(makeupState, plan))
+        assertEquals("共1门课", ScheduleWidgetContent.countLabel(plan))
+    }
+
+    @Test fun configuredMakeupWithNoSourceCoursesStillShowsItsAssignment() {
+        val date = LocalDate.of(2026, 10, 10)
+        val makeupState = state.copy(config = state.config.copy(
+            totalWeeks = 20,
+            dayOverrides = listOf(ScheduleDayOverride(date.toString(), "2026-09-08")),
+        ))
+        val plan = ScheduleCalendar.day(makeupState, date)
+        assertTrue(ScheduleWidgetContent.courses(makeupState, date).isEmpty())
+        assertEquals("补9.8课", ScheduleWidgetContent.statusLabel(makeupState, plan))
+        assertEquals("共0门课", ScheduleWidgetContent.countLabel(plan))
+        assertEquals(plan.summary, ScheduleWidgetContent.emptyMessage(makeupState, date))
+        assertNotEquals("今天没有课啦", ScheduleWidgetContent.emptyMessage(makeupState, date))
+    }
+
+    @Test fun holidayCalendarCanBeDisabledForSchoolSpecificSchedules() {
+        val date = LocalDate.of(2026, 10, 3)
+        val schoolState = state.copy(
+            config = state.config.copy(totalWeeks = 20, usePublicHolidays = false),
+            courses = listOf(CourseSession(name = "周六课", dayOfWeek = 6, startPeriod = 1)),
+        )
+        val plan = ScheduleCalendar.day(schoolState, date)
+        assertEquals(listOf("周六课"), ScheduleWidgetContent.courses(schoolState, date).map { it.name })
+        assertEquals("第4周", ScheduleWidgetContent.statusLabel(schoolState, plan))
+        assertEquals("共1门课", ScheduleWidgetContent.countLabel(plan))
+    }
+
+    @Test fun unsupportedYearShowsVisibleHolidayWarningWithAndWithoutCourses() {
+        val date = LocalDate.of(2027, 9, 6)
+        val futureState = state.copy(config = state.config.copy(startDate = date.toString()))
+        val plan = ScheduleCalendar.day(futureState, date)
+        assertEquals(listOf("单周课"), ScheduleWidgetContent.courses(futureState, date).map { it.name })
+        assertEquals("假日未更新", ScheduleWidgetContent.statusLabel(futureState, plan))
+        val emptyDate = date.plusDays(1)
+        assertTrue(ScheduleWidgetContent.emptyMessage(futureState, emptyDate).contains("2027年节假日安排尚未更新"))
+        assertFalse(ScheduleWidgetContent.emptyMessage(
+            futureState.copy(config = futureState.config.copy(usePublicHolidays = false)), emptyDate,
+        ).contains("尚未更新"))
+    }
 }

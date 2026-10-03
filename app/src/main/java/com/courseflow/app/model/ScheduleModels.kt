@@ -57,6 +57,8 @@ data class SemesterConfig(
     val totalWeeks: Int = 20,
     val periods: List<PeriodDefinition> = defaultPeriods(),
     val continuousTeaching: Boolean = false,
+    val usePublicHolidays: Boolean = true,
+    val dayOverrides: List<ScheduleDayOverride> = emptyList(),
 ) {
     fun monday(): LocalDate = runCatching { LocalDate.parse(startDate) }
         .getOrElse { LocalDate.now() }
