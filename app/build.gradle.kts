@@ -22,8 +22,8 @@ android {
         applicationId = "com.courseflow.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.4.0"
+        versionCode = 11
+        versionName = "1.4.2"
 
         buildConfigField("String", "GITHUB_OWNER", "\"GreyWolf1101\"")
         buildConfigField("String", "GITHUB_REPO", "\"CourseFlow\"")

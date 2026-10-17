@@ -103,6 +103,39 @@ class ScheduleWidgetContentTest {
         assertNotEquals("今天没有课啦", ScheduleWidgetContent.emptyMessage(makeupState, date))
     }
 
+    @Test fun quickMakeupShowsChosenWeekdayAndParityIncludingEveryWeekCourses() {
+        val date = LocalDate.of(2026, 10, 10) // Week 5; explicitly use the even-week Monday timetable.
+        val quickState = state.copy(
+            config = state.config.copy(totalWeeks = 20, dayOverrides = listOf(ScheduleDayOverride(
+                date = date.toString(), replacementDayOfWeek = 1, replacementWeekPattern = WeekPattern.EVEN,
+            ))),
+            courses = state.courses + listOf(
+                CourseSession(name = "每周课", dayOfWeek = 1, startPeriod = 5, startWeek = 5, endWeek = 5),
+                CourseSession(name = "已结束课", dayOfWeek = 1, startPeriod = 7, endWeek = 4),
+            ),
+        )
+        val plan = ScheduleCalendar.day(quickState, date)
+        assertNull(plan.sourceDate)
+        assertEquals(listOf("双周课", "每周课"), ScheduleWidgetContent.courses(quickState, date).map { it.name })
+        assertEquals("周一·双周", ScheduleWidgetContent.statusLabel(quickState, plan))
+        assertEquals("共2门课", ScheduleWidgetContent.countLabel(plan))
+    }
+
+    @Test fun quickMakeupWithoutCoursesKeepsItsWeekdayAndParityInEmptyMessage() {
+        val date = LocalDate.of(2026, 10, 10)
+        val quickState = state.copy(config = state.config.copy(totalWeeks = 20,
+            dayOverrides = listOf(ScheduleDayOverride(
+                date = date.toString(), replacementDayOfWeek = 5, replacementWeekPattern = WeekPattern.ODD,
+            )),
+        ))
+        val plan = ScheduleCalendar.day(quickState, date)
+        assertEquals("周五·单周", ScheduleWidgetContent.statusLabel(quickState, plan))
+        assertEquals("共0门课", ScheduleWidgetContent.countLabel(plan))
+        assertEquals(plan.summary, ScheduleWidgetContent.emptyMessage(quickState, date))
+        assertTrue(ScheduleWidgetContent.emptyMessage(quickState, date).contains("周五"))
+        assertTrue(ScheduleWidgetContent.emptyMessage(quickState, date).contains("单周"))
+    }
+
     @Test fun holidayCalendarCanBeDisabledForSchoolSpecificSchedules() {
         val date = LocalDate.of(2026, 10, 3)
         val schoolState = state.copy(

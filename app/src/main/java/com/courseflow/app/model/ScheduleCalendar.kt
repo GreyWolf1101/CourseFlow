@@ -3,10 +3,12 @@ package com.courseflow.app.model
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
-/** Null means no lessons; the same date restores its ordinary timetable. */
+/** Choose either a source date or a weekday and parity; no replacement means no lessons. */
 data class ScheduleDayOverride(
     val date: String,
     val replacementDate: String? = null,
+    val replacementDayOfWeek: Int? = null,
+    val replacementWeekPattern: WeekPattern? = null,
 )
 
 enum class ScheduleDayKind {
@@ -21,6 +23,8 @@ data class ScheduleDayPlan(
     val courses: List<CourseSession> = emptyList(),
     val calendarSupported: Boolean,
     val summary: String,
+    val replacementDayOfWeek: Int? = null,
+    val replacementWeekPattern: WeekPattern? = null,
 )
 
 /** Resolve lessons for a real date, without clamping it into the semester. */
@@ -43,10 +47,23 @@ object ScheduleCalendar {
 
         // Ignore malformed stored overrides. The last valid entry wins.
         val override = config.dayOverrides.lastOrNull { entry ->
-            parseDate(entry.date) == date &&
-                (entry.replacementDate == null || parseDate(entry.replacementDate) != null)
+            parseDate(entry.date) == date && validReplacement(entry)
         }
         if (override != null) {
+            override.replacementDayOfWeek?.let { selectedDay ->
+                val selectedPattern = requireNotNull(override.replacementWeekPattern)
+                val courses = coursesForWeekday(state, selectedDay, selectedPattern, currentWeek)
+                return ScheduleDayPlan(
+                    date = date,
+                    kind = ScheduleDayKind.MAKEUP,
+                    courses = courses,
+                    calendarSupported = supported,
+                    summary = "上周${weekday(selectedDay)}的课 · ${selectedPattern.label} · 共${courses.size}门课" +
+                        if (courses.isEmpty()) "（当天无课）" else "",
+                    replacementDayOfWeek = selectedDay,
+                    replacementWeekPattern = selectedPattern,
+                )
+            }
             val sourceDate = override.replacementDate?.let(::parseDate)
             if (sourceDate == null) {
                 return ScheduleDayPlan(
@@ -105,6 +122,26 @@ object ScheduleCalendar {
     private fun parseDate(value: String): LocalDate? =
         runCatching { LocalDate.parse(value) }.getOrNull()
 
+    private fun validReplacement(entry: ScheduleDayOverride): Boolean = when {
+        entry.replacementDate != null ->
+            entry.replacementDayOfWeek == null && entry.replacementWeekPattern == null &&
+                parseDate(entry.replacementDate) != null
+        entry.replacementDayOfWeek == null && entry.replacementWeekPattern == null -> true
+        else -> entry.replacementDayOfWeek != null && entry.replacementDayOfWeek in 1..7 &&
+            (entry.replacementWeekPattern == WeekPattern.ODD || entry.replacementWeekPattern == WeekPattern.EVEN)
+    }
+
+    /** Keep the actual semester week range; parity comes from the user's explicit selection. */
+    private fun coursesForWeekday(
+        state: ScheduleState,
+        selectedDay: Int,
+        selectedPattern: WeekPattern,
+        actualWeek: Int,
+    ): List<CourseSession> = state.courses.filter {
+        it.dayOfWeek == selectedDay && actualWeek in it.startWeek..it.endWeek &&
+            (it.weekPattern == WeekPattern.EVERY || it.weekPattern == selectedPattern)
+    }.sortedWith(compareBy<CourseSession> { it.startPeriod }.thenBy { it.name })
+
     private fun coursesFor(state: ScheduleState, sourceDate: LocalDate): List<CourseSession> {
         val sourceWeek = week(state.config, sourceDate)
         if (sourceWeek !in 1..state.config.totalWeeks) return emptyList()
@@ -116,6 +153,8 @@ object ScheduleCalendar {
     private fun normalSummary(courses: List<CourseSession>): String =
         if (courses.isEmpty()) "今天没有课啦" else "今天有${courses.size}门课"
 
-    private fun weekday(date: LocalDate): String =
-        listOf("一", "二", "三", "四", "五", "六", "日")[date.dayOfWeek.value - 1]
+    private fun weekday(date: LocalDate): String = weekday(date.dayOfWeek.value)
+
+    private fun weekday(dayOfWeek: Int): String =
+        listOf("一", "二", "三", "四", "五", "六", "日")[dayOfWeek - 1]
 }

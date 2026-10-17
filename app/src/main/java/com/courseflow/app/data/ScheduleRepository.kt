@@ -51,6 +51,18 @@ class ScheduleRepository(context: Context) {
 
     fun updateConfig(config: SemesterConfig) = update(_state.value.copy(config = config))
 
+    fun upsertDayOverride(adjustment: ScheduleDayOverride) {
+        val config = _state.value.config
+        val adjustments = (config.dayOverrides.filterNot { it.date == adjustment.date } + adjustment)
+            .sortedBy { it.date }
+        update(_state.value.copy(config = config.copy(dayOverrides = adjustments)))
+    }
+
+    fun deleteDayOverride(date: String) {
+        val config = _state.value.config
+        update(_state.value.copy(config = config.copy(dayOverrides = config.dayOverrides.filterNot { it.date == date })))
+    }
+
     private fun update(value: ScheduleState) {
         _state.value = value
         prefs.edit().putString("state", value.toJson().toString()).apply()
@@ -87,6 +99,8 @@ internal fun ScheduleState.toJson() = JSONObject().apply {
                 put(JSONObject().apply {
                     put("date", adjustment.date)
                     put("replacementDate", adjustment.replacementDate ?: JSONObject.NULL)
+                    put("replacementDayOfWeek", adjustment.replacementDayOfWeek ?: JSONObject.NULL)
+                    put("replacementWeekPattern", adjustment.replacementWeekPattern?.name ?: JSONObject.NULL)
                 })
             }
         })
@@ -189,8 +203,22 @@ private fun JSONObject.readDayOverrides(config: SemesterConfig, strict: Boolean)
                     require(source.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) { "补课来源日期须使用 YYYY-MM-DD 格式" }
                     require(LocalDate.parse(source) in semesterStart..semesterEnd) { "补课来源日期不在本学期范围内" }
                 }
+            val replacementDayOfWeek = if (!row.has("replacementDayOfWeek") || row.isNull("replacementDayOfWeek")) null
+                else row.get("replacementDayOfWeek").let { value ->
+                    require(value is Int || value is Long) { "补课星期须为1—7的整数" }
+                    val day = (value as Number).toLong()
+                    require(day in 1L..7L) { "补课星期须为1—7的整数" }
+                    day.toInt()
+                }
+            val replacementWeekPattern = if (!row.has("replacementWeekPattern") || row.isNull("replacementWeekPattern")) null
+                else row.getString("replacementWeekPattern").let { pattern ->
+                    require(pattern == WeekPattern.ODD.name || pattern == WeekPattern.EVEN.name) { "补课周型须为单周或双周" }
+                    WeekPattern.valueOf(pattern)
+                }
+            require((replacementDayOfWeek == null) == (replacementWeekPattern == null)) { "补课星期与单双周须同时设置" }
+            require(replacementDayOfWeek == null || replacementDate == null) { "补课日期与星期单双周不能同时设置" }
             require(dates.add(date)) { "同一天存在重复的调休设置" }
-            ScheduleDayOverride(date, replacementDate)
+            ScheduleDayOverride(date, replacementDate, replacementDayOfWeek, replacementWeekPattern)
         }
         if (strict) parsed.getOrThrow() else parsed.getOrNull()
     }

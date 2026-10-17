@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
@@ -90,14 +91,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -124,9 +130,6 @@ import com.courseflow.app.model.ScheduleCalendar
 import com.courseflow.app.model.ScheduleDayKind
 import com.courseflow.app.model.ScheduleDayPlan
 import com.courseflow.app.model.WeekPattern
-import com.courseflow.app.ui.theme.Coral
-import com.courseflow.app.ui.theme.Ink
-import com.courseflow.app.ui.theme.Mint
 import com.courseflow.app.update.AppUpdateManager
 import com.courseflow.app.update.InstallLaunchResult
 import com.courseflow.app.update.ReleaseInfo
@@ -145,6 +148,8 @@ import java.util.Locale
 import java.io.File
 
 private val dayNames = listOf("一", "二", "三", "四", "五", "六", "日")
+private val timetableSlotHeight = 64.dp
+private val timetableHeaderHeight = 52.dp
 private data class CourseColorStyle(val name: String, val background: Color, val foreground: Color)
 
 private val courseColors = listOf(
@@ -174,6 +179,7 @@ fun CourseFlowApp(repository: ScheduleRepository, todayOverride: LocalDate? = nu
 
     var selectedWeek by rememberSaveable { mutableIntStateOf(currentWeek) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var quickMakeupDate by rememberSaveable { mutableStateOf<String?>(null) }
     var detailCourse by remember { mutableStateOf<CourseSession?>(null) }
     var editingCourse by remember { mutableStateOf<CourseSession?>(null) }
     var newCourse by remember { mutableStateOf<CourseSession?>(null) }
@@ -200,6 +206,7 @@ fun CourseFlowApp(repository: ScheduleRepository, todayOverride: LocalDate? = nu
     if (settingsOpen) {
         SettingsPage(
             config = state.config,
+            courses = state.courses,
             courseCount = state.courses.size,
             minimumPeriods = state.courses.maxOfOrNull { it.startPeriod + it.periodSpan - 1 } ?: 1,
             onSelectDelete = { courseDeletionOpen = true },
@@ -234,8 +241,25 @@ fun CourseFlowApp(repository: ScheduleRepository, todayOverride: LocalDate? = nu
                         startWeek = week, endWeek = state.config.totalWeeks, colorIndex = state.courses.size % courseColors.size)
                 },
                 onSettings = { settingsOpen = true },
+                onMakeupClick = { quickMakeupDate = it.toString() },
             )
         }
+    }
+
+    quickMakeupDate?.let { date ->
+        QuickMakeupDialog(
+            state = state,
+            date = LocalDate.parse(date),
+            onDismiss = { quickMakeupDate = null },
+            onSave = {
+                repository.upsertDayOverride(it)
+                quickMakeupDate = null
+            },
+            onReset = {
+                repository.deleteDayOverride(date)
+                quickMakeupDate = null
+            },
+        )
     }
 
     detailCourse?.let { course ->
@@ -413,9 +437,14 @@ private fun ScheduleHome(
     onCourseClick: (CourseSession) -> Unit,
     onSlotClick: (Int, Int, Int) -> Unit,
     onSettings: () -> Unit,
+    onMakeupClick: (LocalDate) -> Unit,
 ) {
     val schedule = ScheduleState(config, courses)
     val todayPlan = ScheduleCalendar.day(schedule, today)
+    // Keep the pager, time rail and course offsets on the same scale for large text.
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val slotHeight = timetableSlotHeight * fontScale
+    val headerHeight = timetableHeaderHeight * fontScale
     var weekPickerOpen by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(
@@ -436,12 +465,7 @@ private fun ScheduleHome(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(MaterialTheme.colorScheme.primaryContainer.copy(alpha = .72f), MaterialTheme.colorScheme.background),
-                    endY = 620f,
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState()),
     ) {
         Header(
@@ -450,23 +474,24 @@ private fun ScheduleHome(
             onSelectWeek = { weekPickerOpen = true },
             onSettings = onSettings,
         )
-        TodayScheduleStatus(todayPlan, config.usePublicHolidays, onSettings)
+        TodayScheduleStatus(todayPlan, config.usePublicHolidays) { onMakeupClick(today) }
         if (config.usePublicHolidays && (1..7).any { config.dateFor(week, it).year !in com.courseflow.app.model.NationalHolidayCalendar.supportedYears }) {
             Text("当前查看周的全国节假日安排尚未完整收录，请核对学校通知。",
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(6.dp))
         Surface(
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 1.dp,
+            border = BorderStroke(.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f)),
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(start = 6.dp, end = 8.dp, bottom = 16.dp)
                 .semantics { contentDescription = "第${week}周课表，左右滑动切换周次" },
         ) {
-            Column(Modifier.padding(top = 2.dp, bottom = 40.dp)) {
-                val timetableHeight = 60.dp + 80.dp * config.periods.size
+            Column {
+                val timetableHeight = headerHeight + slotHeight * config.periods.size
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxWidth().height(timetableHeight),
@@ -479,8 +504,11 @@ private fun ScheduleHome(
                         week = pageWeek,
                         courses = courses,
                         today = today,
+                        slotHeight = slotHeight,
+                        headerHeight = headerHeight,
                         onCourseClick = onCourseClick,
                         onSlotClick = { day, period -> onSlotClick(day, period, pageWeek) },
+                        onMakeupClick = onMakeupClick,
                     )
                 }
             }
@@ -513,17 +541,26 @@ private fun rememberCurrentDate(): LocalDate {
 }
 
 @Composable
-private fun TodayScheduleStatus(plan: ScheduleDayPlan, usePublicHolidays: Boolean, onSettings: () -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .6f), shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun TodayScheduleStatus(plan: ScheduleDayPlan, usePublicHolidays: Boolean, onMakeupClick: () -> Unit) {
+    val canEdit = plan.kind in setOf(ScheduleDayKind.MAKEUP_PENDING, ScheduleDayKind.MAKEUP, ScheduleDayKind.REST)
+    Surface(color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .38f), shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+            .then(if (canEdit) Modifier.clickable(onClickLabel = "设置调休课程", onClick = onMakeupClick)
+                .semantics { contentDescription = "今日调休课程设置" } else Modifier)) {
+        Row(Modifier.heightIn(min = 38.dp).padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f)) {
-                Text(plan.summary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text(plan.summary, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
                 if (usePublicHolidays && !plan.calendarSupported && plan.kind != ScheduleDayKind.OUTSIDE_SEMESTER) {
                     Text("${plan.date.year}年全国节假日安排尚未收录，请核对学校通知，可手动设置。", style = MaterialTheme.typography.bodySmall)
                 }
             }
-            if (plan.kind == ScheduleDayKind.MAKEUP_PENDING) TextButton(onClick = onSettings) { Text("设置补课") }
+            if (canEdit) TextButton(onClick = onMakeupClick, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                Text(if (plan.kind == ScheduleDayKind.MAKEUP_PENDING) "设置补课" else "修改安排",
+                    style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }
@@ -536,16 +573,17 @@ private fun Header(
     onSettings: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
             onClick = onSelectWeek,
-            color = Color.Transparent,
-            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .5f),
+            contentColor = MaterialTheme.colorScheme.primary,
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.semantics { contentDescription = "选择周次，当前第${week}周" },
         ) {
-            Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 9.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("第${week}周", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
             }
@@ -553,12 +591,15 @@ private fun Header(
         Spacer(Modifier.width(8.dp))
         Text(
             today.format(DateTimeFormatter.ofPattern("M月d日 · EEEE", Locale.CHINA)),
+            modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.weight(1f))
         IconButton(onClick = onSettings, modifier = Modifier.semantics { contentDescription = "课表设置" }) {
-            Icon(Icons.Rounded.Settings, contentDescription = null)
+            Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(21.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -608,12 +649,13 @@ private fun ScheduleGrid(
     week: Int,
     courses: List<CourseSession>,
     today: LocalDate,
+    slotHeight: Dp,
+    headerHeight: Dp,
     onCourseClick: (CourseSession) -> Unit,
     onSlotClick: (Int, Int) -> Unit,
+    onMakeupClick: (LocalDate) -> Unit,
 ) {
-    val slotHeight = 80.dp
-    val headerHeight = 60.dp
-    val railWidth = 50.dp
+    val railWidth = 44.dp
     val totalHeight = slotHeight * config.periods.size
     val plans = (1..7).associateWith { day -> ScheduleCalendar.day(ScheduleState(config, courses), config.dateFor(week, day)) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -629,7 +671,7 @@ private fun ScheduleGrid(
                 Row {
                     (1..7).forEach { day ->
                         val date = config.dateFor(week, day)
-                        DayHeader(date, dayWidth, headerHeight, date == today, plans.getValue(day))
+                        DayHeader(date, dayWidth, headerHeight, date == today, plans.getValue(day)) { onMakeupClick(date) }
                     }
                 }
                 Row(Modifier.requiredHeight(totalHeight)) {
@@ -646,6 +688,7 @@ private fun ScheduleGrid(
                             day = day,
                             week = week,
                             dayPlan = plans.getValue(day),
+                            onMakeupClick = { onMakeupClick(config.dateFor(week, day)) },
                         )
                     }
                 }
@@ -655,28 +698,48 @@ private fun ScheduleGrid(
 }
 
 @Composable
-private fun DayHeader(date: LocalDate, width: Dp, height: Dp, isToday: Boolean, plan: ScheduleDayPlan) {
-    Box(Modifier.width(width).height(height), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("周${dayNames[date.dayOfWeek.value - 1]}", fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun DayHeader(date: LocalDate, width: Dp, height: Dp, isToday: Boolean, plan: ScheduleDayPlan, onMakeupClick: () -> Unit) {
+    val canEdit = plan.kind in setOf(ScheduleDayKind.MAKEUP_PENDING, ScheduleDayKind.MAKEUP, ScheduleDayKind.REST)
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val dateLabel = "${date.monthValue}/${date.dayOfMonth}"
+    val dateStyle = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp, lineHeight = 12.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
+    val textMeasurer = rememberTextMeasurer()
+    val dateWidth = textMeasurer.measure(dateLabel, dateStyle, maxLines = 1).size.width
+    val availableDateWidth = with(LocalDensity.current) { (width - 6.dp).toPx() }
+    val dateFontSize = 10.sp * (availableDateWidth / dateWidth.coerceAtLeast(1)).coerceIn(.5f, 1f)
+    Box(Modifier.width(width).height(height)
+        .then(if (canEdit) Modifier.clickable(onClickLabel = "设置调休课程", onClick = onMakeupClick)
+            .semantics { contentDescription = "设置${date}调休课程" } else Modifier), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.padding(top = 4.dp * fontScale), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("周${dayNames[date.dayOfWeek.value - 1]}", fontSize = 10.sp, lineHeight = 12.sp,
+                fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
+                color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1)
             Surface(
-                color = if (isToday) Coral else Color.Transparent,
-                shape = CircleShape,
-                modifier = Modifier.height(28.dp).widthIn(min = 38.dp),
+                color = if (isToday) MaterialTheme.colorScheme.primary else Color.Transparent,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.height(22.dp * fontScale).fillMaxWidth().padding(horizontal = 2.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("${date.monthValue}/${date.dayOfMonth}", fontSize = 10.sp, lineHeight = 12.sp, color = if (isToday) Ink else MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
+                    Text(dateLabel, style = dateStyle, fontSize = dateFontSize,
+                        color = if (isToday) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1)
                 }
             }
             val status = when (plan.kind) {
                 ScheduleDayKind.HOLIDAY -> "放假"
                 ScheduleDayKind.MAKEUP_PENDING -> "调休待设置"
-                ScheduleDayKind.MAKEUP -> "补课"
+                ScheduleDayKind.MAKEUP -> plan.replacementDayOfWeek?.let {
+                    "周${dayNames[it - 1]}·${if (plan.replacementWeekPattern == WeekPattern.ODD) "单" else "双"}"
+                } ?: "补课"
                 ScheduleDayKind.REST -> "停课"
                 else -> null
             }
-            Box(Modifier.height(12.dp), contentAlignment = Alignment.Center) {
-                status?.let { Text(it, fontSize = 8.sp, lineHeight = 10.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1) }
+            if (status != null) {
+                Text(status, fontSize = 8.sp, lineHeight = 10.sp, color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -687,12 +750,13 @@ private fun TimeRail(periods: List<PeriodDefinition>, slotHeight: Dp) {
     Column {
         periods.forEach { period ->
             Column(
-                Modifier.height(slotHeight).fillMaxWidth().padding(top = 7.dp),
+                Modifier.height(slotHeight).fillMaxWidth().padding(top = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
-                Text(period.index.toString(), fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text(period.startTime, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(period.endTime(), fontSize = 8.sp, color = MaterialTheme.colorScheme.outline)
+                Text(period.index.toString(), fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(period.startTime, fontSize = 9.sp, lineHeight = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(period.endTime(), fontSize = 8.sp, lineHeight = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f), maxLines = 1)
             }
         }
     }
@@ -711,16 +775,32 @@ private fun DayColumn(
     day: Int,
     week: Int,
     dayPlan: ScheduleDayPlan,
+    onMakeupClick: () -> Unit,
 ) {
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val darkSurface = surfaceColor.luminance() < .5f
     Box(
         Modifier.width(width).height(height)
-            .background(if (isToday) Mint.copy(alpha = .32f) else Color.Transparent)
-            .border(.5.dp, MaterialTheme.colorScheme.outlineVariant),
+            .testTag("schedule-day-${dayPlan.date}")
+            .background(if (isToday) MaterialTheme.colorScheme.primary.copy(alpha = .045f) else Color.Transparent)
+            .drawBehind {
+                val stroke = .5.dp.toPx()
+                drawLine(gridColor.copy(alpha = .35f), Offset(size.width, 0f), Offset(size.width, size.height), stroke)
+                repeat(periodCount + 1) { index ->
+                    val y = slotHeight.toPx() * index
+                    drawLine(gridColor.copy(alpha = .6f), Offset(0f, y), Offset(size.width, y), stroke)
+                }
+            }
+            .then(if (dayPlan.kind == ScheduleDayKind.MAKEUP_PENDING)
+                Modifier.clickable(onClickLabel = "设置调休课程", onClick = onMakeupClick)
+                    .semantics { contentDescription = "设置${dayPlan.date}调休课程，点击空白时段" }
+                else Modifier),
     ) {
         Column(Modifier.fillMaxSize()) {
             repeat(periodCount) { index ->
                 val occupied = courses.any { index + 1 in it.startPeriod until it.startPeriod + it.periodSpan }
-                Box(Modifier.height(slotHeight).fillMaxWidth().border(.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                Box(Modifier.height(slotHeight).fillMaxWidth()
                     .then(if (!occupied && dayPlan.kind == ScheduleDayKind.NORMAL) Modifier.clickable(onClickLabel = "添加课程") { onSlotClick(index + 1) }
                         .semantics { contentDescription = "第${week}周，周${dayNames[day - 1]}第${index + 1}节，添加课程" } else Modifier))
             }
@@ -737,13 +817,13 @@ private fun DayColumn(
             val style = courseColors[Math.floorMod(course.colorIndex, courseColors.size)]
             CourseCard(
                 course = course,
-                background = style.background,
-                foreground = style.foreground,
+                background = lerp(surfaceColor, style.background, if (darkSurface) .22f else .82f),
+                foreground = if (darkSurface) lerp(style.foreground, style.background, .88f) else style.foreground,
                 modifier = Modifier
                     .offset(y = slotHeight * (course.startPeriod - 1))
-                    .padding(1.5.dp)
+                    .padding(2.dp)
                     .fillMaxWidth()
-                    .height((slotHeight * course.periodSpan) - 3.dp),
+                    .height((slotHeight * course.periodSpan) - 4.dp),
                 onClick = { onCourseClick(course) },
             )
         }
@@ -762,26 +842,38 @@ private fun CourseCard(
         color = background,
         contentColor = foreground,
         shape = RoundedCornerShape(9.dp),
+        border = BorderStroke(.5.dp, foreground.copy(alpha = .1f)),
         modifier = modifier
-            .shadow(1.dp, RoundedCornerShape(9.dp))
             .clickable(onClick = onClick)
             .semantics { contentDescription = "${course.name}，${course.room}，点击查看详情" },
     ) {
-        Column(Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
-            Text(
-                course.name,
-                fontSize = 10.sp,
-                lineHeight = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = if (course.periodSpan == 1) 3 else 5,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.weight(1f))
-            if (course.room.isNotBlank() && course.periodSpan >= 2) {
-                Text(course.room, fontSize = 8.sp, lineHeight = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            if (course.weekPattern != WeekPattern.EVERY) {
-                Text(course.weekPattern.label.take(1), fontSize = 8.sp, lineHeight = 9.sp, fontWeight = FontWeight.Bold)
+        Box(Modifier.drawBehind {
+            drawLine(foreground.copy(alpha = .32f), Offset(1.dp.toPx(), 8.dp.toPx()),
+                Offset(1.dp.toPx(), size.height - 8.dp.toPx()), 2.dp.toPx())
+        }) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 3.dp,
+                vertical = if (course.periodSpan == 1) 4.dp else 6.dp)) {
+                val density = LocalDensity.current
+                val showRoom = course.room.isNotBlank() && course.periodSpan >= 2
+                val showPattern = course.weekPattern != WeekPattern.EVERY
+                val nameLineHeight = with(density) { 13.sp.toDp() }
+                val roomHeight = if (showRoom) with(density) { 22.sp.toDp() } + 4.dp else 0.dp
+                val patternHeight = if (showPattern) with(density) { 10.sp.toDp() } + 2.dp else 0.dp
+                val nameLines = ((maxHeight - roomHeight - patternHeight) / nameLineHeight).toInt()
+                    .coerceIn(1, if (course.periodSpan == 1) 3 else 6)
+                Column {
+                    Text(course.name, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = nameLines, overflow = TextOverflow.Ellipsis)
+                    if (showRoom) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(course.room, fontSize = 8.sp, lineHeight = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (showPattern) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(course.weekPattern.label.take(1), fontSize = 8.sp, lineHeight = 10.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }
@@ -1108,6 +1200,7 @@ private fun UpdatePanel() {
 @Composable
 private fun SettingsPage(
     config: SemesterConfig,
+    courses: List<CourseSession>,
     courseCount: Int,
     minimumPeriods: Int,
     onSelectDelete: () -> Unit,
@@ -1191,7 +1284,7 @@ private fun SettingsPage(
             }, modifier = Modifier.fillMaxWidth()) { Text("添加桌面小组件") }
             Text("也可以在首页点击空白时段，直接添加该时段的课程。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            HolidaySettingsSection(draftConfig, onChange = {
+            HolidaySettingsSection(draftConfig, courses = courses, onChange = {
                 usePublicHolidays = it.usePublicHolidays
                 dayOverrides = it.dayOverrides
             })

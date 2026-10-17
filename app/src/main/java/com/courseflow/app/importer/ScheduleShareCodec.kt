@@ -25,7 +25,7 @@ import java.util.zip.GZIPOutputStream
 
 object ScheduleShareCodec {
     private const val MAX_BYTES = 1024 * 1024
-    private val localToken = Regex("CF1\\.([A-Za-z0-9_-]+)\\.([a-fA-F0-9]{8})(?![a-fA-F0-9])")
+    private val localToken = Regex("CF[12]\\.([A-Za-z0-9_-]+)\\.([a-fA-F0-9]{8})(?![a-fA-F0-9])")
     private val wakeToken = Regex("(?<![a-fA-F0-9])([a-fA-F0-9]{32})(?![a-fA-F0-9])")
 
     fun encode(state: ScheduleState): String {
@@ -34,10 +34,13 @@ object ScheduleShareCodec {
         require(bytes.size <= MAX_BYTES) { "课表内容过大，无法生成口令" }
         val compressed = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(bytes) } }.toByteArray()
         val checksum = CRC32().apply { update(compressed) }.value.toString(16).padStart(8, '0')
-        return "【课序课表分享】\nCF1.${Base64.getUrlEncoder().withoutPadding().encodeToString(compressed)}.$checksum\n复制完整口令，在课序中选择“口令导入”。"
+        val hasQuickMakeup = state.config.dayOverrides.any { it.replacementDayOfWeek != null || it.replacementWeekPattern != null }
+        val prefix = if (hasQuickMakeup) "CF2" else "CF1"
+        val versionNotice = if (hasQuickMakeup) "包含快捷调休安排，请使用课序1.4.1或更新版本导入。\n" else ""
+        return "【课序课表分享】\n$prefix.${Base64.getUrlEncoder().withoutPadding().encodeToString(compressed)}.$checksum\n${versionNotice}复制完整口令，在课序中选择“口令导入”。"
     }
 
-    fun isLocal(text: String): Boolean = text.contains("CF1.")
+    fun isLocal(text: String): Boolean = text.contains("CF1.") || text.contains("CF2.")
     fun wakeUpKey(text: String): String = wakeToken.find(text)?.groupValues?.get(1)?.lowercase()
         ?: throw IllegalArgumentException("未找到 WakeUp 口令，请粘贴完整分享文案或32位分享口令")
 
@@ -122,6 +125,12 @@ object ScheduleShareCodec {
         val semesterEnd = semesterStart.plusWeeks(config.totalWeeks.toLong()).minusDays(1)
         config.dayOverrides.forEach { adjustment ->
             require(dayOverrideDate(adjustment.date) in semesterStart..semesterEnd) { "调休日期不在本学期范围内" }
+            require((adjustment.replacementDayOfWeek == null) == (adjustment.replacementWeekPattern == null)) { "补课星期与单双周须同时设置" }
+            adjustment.replacementDayOfWeek?.let { day ->
+                require(day in 1..7) { "补课星期须为1—7的整数" }
+                require(adjustment.replacementWeekPattern == WeekPattern.ODD || adjustment.replacementWeekPattern == WeekPattern.EVEN) { "补课周型须为单周或双周" }
+                require(adjustment.replacementDate == null) { "补课日期与星期单双周不能同时设置" }
+            }
             adjustment.replacementDate?.let { source ->
                 require(dayOverrideDate(source) in semesterStart..semesterEnd) { "补课来源日期不在本学期范围内" }
             }

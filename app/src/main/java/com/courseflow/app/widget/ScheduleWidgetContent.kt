@@ -31,6 +31,8 @@ internal object ScheduleWidgetContent {
         ScheduleDayKind.MAKEUP_PENDING -> "调休"
         ScheduleDayKind.MAKEUP -> plan.sourceDate?.let {
             if (it == plan.date) "按原课表" else "补${it.monthValue}.${it.dayOfMonth}课"
+        } ?: plan.replacementDayOfWeek?.takeIf { it in 1..7 }?.let {
+            "周${"一二三四五六日"[it - 1]}·${plan.replacementWeekPattern?.label.orEmpty()}"
         } ?: "补课"
         ScheduleDayKind.REST -> "学校停课"
         ScheduleDayKind.OUTSIDE_SEMESTER -> if (week(state, plan.date) < 1) "未开学" else "已结课"

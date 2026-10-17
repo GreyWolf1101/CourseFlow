@@ -49,7 +49,8 @@ class HolidaySettingsTest {
 
     @Test fun makeupUsesSourceWeekAndSurvivesSavingAndReloading() {
         compose.onNodeWithContentDescription("课表设置").performClick()
-        compose.onNodeWithContentDescription("设置2026-10-10 调休补课").performScrollTo().performClick()
+        compose.onNodeWithText("设置补课或停课").performScrollTo().performClick()
+        compose.onNodeWithText("上课或停课日期（yyyy-MM-dd）").performTextReplacement("2026-10-10")
         compose.onNodeWithText("补哪一天的课（yyyy-MM-dd）").performTextReplacement("2026-10-02")
         compose.onNodeWithText("应用安排").performClick()
         compose.onNodeWithText("保存", substring = false).performClick()

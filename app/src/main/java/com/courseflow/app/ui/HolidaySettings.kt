@@ -31,7 +31,8 @@ import java.util.Locale
 private val holidayDateFormat = DateTimeFormatter.ofPattern("M/d（EEE）", Locale.CHINA)
 
 @Composable
-internal fun HolidaySettingsSection(config: SemesterConfig, onChange: (SemesterConfig) -> Unit) {
+internal fun HolidaySettingsSection(config: SemesterConfig, onChange: (SemesterConfig) -> Unit,
+    courses: List<CourseSession> = emptyList()) {
     var annualOpen by remember { mutableStateOf(false) }
     var editingDate by remember { mutableStateOf<String?>(null) }
     val first = config.monday()
@@ -49,7 +50,7 @@ internal fun HolidaySettingsSection(config: SemesterConfig, onChange: (SemesterC
         Text("已收录2025、2026年国务院放假与调休安排，不含寒暑假。学校补哪一天的课，需要按学校通知设置。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if ((first.year..last.year).any { it !in NationalHolidayCalendar.supportedYears }) {
-            Text("本学期部分年份的全国安排尚未收录，这些日期暂按原课表显示，可手动设置。",
+            Text("本学期部分年份的全国安排尚未收录，请核对学校通知，可手动设置。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         OutlinedButton(onClick = { annualOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("查看放假与调休安排") }
@@ -72,26 +73,40 @@ internal fun HolidaySettingsSection(config: SemesterConfig, onChange: (SemesterC
             HolidaySettingRow(override.date, overrideDescription(override), "修改${override.date}课程安排",
                 onClick = { editingDate = override.date })
         }
-        Text("修改后点击页面顶部“保存”生效。补课按所选原日期的周次与单双周计算。",
+        Text("修改后点击页面顶部“保存”生效。可快速选择星期和单双周，也可指定原日期补课。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (annualOpen) AnnualHolidayDialog(config, onDismiss = { annualOpen = false })
     editingDate?.let { date ->
         val existing = config.dayOverrides.firstOrNull { it.date == date }
-        ScheduleDayEditorDialog(config, date, existing, onDismiss = { editingDate = null }, onSave = { changed ->
+        val onSave: (ScheduleDayOverride) -> Unit = { changed ->
             onChange(config.copy(dayOverrides = (config.dayOverrides.filterNot { it.date == changed.date || it.date == date } + changed).sortedBy { it.date }))
             editingDate = null
-        }, onReset = {
+        }
+        val onReset: () -> Unit = {
             onChange(config.copy(dayOverrides = config.dayOverrides.filterNot { it.date == date }))
             editingDate = null
-        })
+        }
+        val actualDate = runCatching { LocalDate.parse(date) }.getOrNull()
+        val quickMode = existing?.replacementDayOfWeek != null || (existing == null && date in makeupDates)
+        if (quickMode && actualDate != null) {
+            QuickMakeupDialog(ScheduleState(config, courses), actualDate, onDismiss = { editingDate = null },
+                onSave = onSave, onReset = onReset)
+        } else {
+            ScheduleDayEditorDialog(config, date, existing, onDismiss = { editingDate = null },
+                onSave = onSave, onReset = onReset)
+        }
     }
 }
 
-private fun overrideDescription(override: ScheduleDayOverride): String = when (override.replacementDate) {
-    null -> "停课，不用上课"
-    override.date -> "按当天原课表"
-    else -> "补${override.replacementDate}的课"
+private fun overrideDescription(override: ScheduleDayOverride): String {
+    val day = override.replacementDayOfWeek
+    return when {
+        day != null && day in 1..7 -> "上周${"一二三四五六日"[day - 1]}的课 · ${override.replacementWeekPattern?.label.orEmpty()}"
+        override.replacementDate == null -> "停课，不用上课"
+        override.replacementDate == override.date -> "按当天原课表"
+        else -> "补${override.replacementDate}的课"
+    }
 }
 
 @Composable
