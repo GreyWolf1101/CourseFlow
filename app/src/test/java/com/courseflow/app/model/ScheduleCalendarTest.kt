@@ -48,6 +48,15 @@ class ScheduleCalendarTest {
                 Triple("中秋节", "2026-09-25", "2026-09-27"),
                 Triple("国庆节", "2026-10-01", "2026-10-07"),
             ),
+            2027 to listOf(
+                Triple("元旦", "2027-01-01", "2027-01-03"),
+                Triple("春节", "2027-02-05", "2027-02-13"),
+                Triple("清明节", "2027-04-03", "2027-04-05"),
+                Triple("劳动节", "2027-05-01", "2027-05-05"),
+                Triple("端午节", "2027-06-09", "2027-06-09"),
+                Triple("中秋节", "2027-09-15", "2027-09-15"),
+                Triple("国庆节", "2027-10-01", "2027-10-07"),
+            ),
         )
         assertEquals(expected.keys, NationalHolidayCalendar.supportedYears)
         expected.forEach { (year, periods) ->
@@ -70,6 +79,7 @@ class ScheduleCalendarTest {
         val expected = mapOf(
             2025 to listOf("2025-01-26", "2025-02-08", "2025-04-27", "2025-09-28", "2025-10-11"),
             2026 to listOf("2026-01-04", "2026-02-14", "2026-02-28", "2026-05-09", "2026-09-20", "2026-10-10"),
+            2027 to listOf("2027-01-31", "2027-02-14", "2027-05-08", "2027-09-26", "2027-10-09"),
         )
         expected.forEach { (year, dates) ->
             assertEquals(dates.map(::date), NationalHolidayCalendar.makeupDaysFor(year).map { it.date })
@@ -168,14 +178,51 @@ class ScheduleCalendarTest {
     }
 
     @Test
+    fun `term spanning 2026 and 2027 uses the new year calendar`() {
+        val state = allDaysState().copy(config = SemesterConfig(startDate = "2026-12-28", totalWeeks = 6))
+        val before = ScheduleCalendar.day(state, date("2026-12-31"))
+        assertEquals(ScheduleDayKind.NORMAL, before.kind)
+        assertEquals(listOf("星期4课"), before.courses.map { it.name })
+        for (dayOfMonth in 1..3) {
+            val holiday = ScheduleCalendar.day(state, LocalDate.of(2027, 1, dayOfMonth))
+            assertTrue(holiday.calendarSupported)
+            assertEquals(ScheduleDayKind.HOLIDAY, holiday.kind)
+            assertEquals("元旦", holiday.holidayName)
+            assertTrue(holiday.courses.isEmpty())
+        }
+        val makeup = ScheduleCalendar.day(state, date("2027-01-31"))
+        assertEquals(ScheduleDayKind.MAKEUP_PENDING, makeup.kind)
+        assertEquals("春节", makeup.holidayName)
+
+        val overridden = state.copy(config = state.config.copy(dayOverrides = listOf(
+            ScheduleDayOverride("2027-01-01", "2027-01-01"),
+        )))
+        val restored = ScheduleCalendar.day(overridden, date("2027-01-01"))
+        assertEquals(ScheduleDayKind.NORMAL, restored.kind)
+        assertEquals(listOf("星期5课"), restored.courses.map { it.name })
+    }
+
+    @Test
+    fun `official notice link matches the selected year`() {
+        val expected = mapOf(
+            2025 to "https://www.gov.cn/zhengce/zhengceku/202411/content_6986383.htm",
+            2026 to "https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm",
+            2027 to "https://www.gov.cn/zhengce/content/202611/content_7085101.htm",
+        )
+        assertEquals(expected.keys, NationalHolidayCalendar.supportedYears)
+        expected.forEach { (year, url) -> assertEquals(url, NationalHolidayCalendar.officialNoticeUrlFor(year)) }
+        assertNull(NationalHolidayCalendar.officialNoticeUrlFor(2028))
+    }
+
+    @Test
     fun `unsupported year reports uncertainty and retains ordinary lessons`() {
-        val state = allDaysState(2027)
-        val day = ScheduleCalendar.day(state, date("2027-10-01"))
+        val state = allDaysState(2028)
+        val day = ScheduleCalendar.day(state, date("2028-10-01"))
         assertFalse(day.calendarSupported)
         assertEquals(ScheduleDayKind.NORMAL, day.kind)
         assertEquals(1, day.courses.size)
-        assertTrue(NationalHolidayCalendar.holidaysFor(2027).isEmpty())
-        assertTrue(NationalHolidayCalendar.makeupDaysFor(2027).isEmpty())
+        assertTrue(NationalHolidayCalendar.holidaysFor(2028).isEmpty())
+        assertTrue(NationalHolidayCalendar.makeupDaysFor(2028).isEmpty())
     }
 
     @Test
