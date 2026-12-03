@@ -47,7 +47,8 @@ internal fun HolidaySettingsSection(config: SemesterConfig, onChange: (SemesterC
             Checkbox(config.usePublicHolidays, onCheckedChange = null)
             Text("全国节假日自动停课", Modifier.weight(1f))
         }
-        Text("已收录2025、2026年国务院放假与调休安排，不含寒暑假。学校补哪一天的课，需要按学校通知设置。",
+        val supportedYears = NationalHolidayCalendar.supportedYears.sorted().joinToString("、")
+        Text("已收录${supportedYears}年国务院放假与调休安排，不含寒暑假。学校补哪一天的课，需要按学校通知设置。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if ((first.year..last.year).any { it !in NationalHolidayCalendar.supportedYears }) {
             Text("本学期部分年份的全国安排尚未收录，请核对学校通知，可手动设置。",
@@ -150,11 +151,11 @@ private fun AnnualHolidayDialog(config: SemesterConfig, onDismiss: () -> Unit) {
                 }
                 Text("调休上班日期不等于学校指定的补课课表，请在设置中选择补哪一天的课。",
                     style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = {
-                    val url = if (year == 2026) "https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm"
-                        else "https://www.gov.cn/zhengce/zhengceku/202411/content_6986383.htm"
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }) { Text("查看国务院通知原文") }
+                NationalHolidayCalendar.officialNoticeUrlFor(year)?.let { url ->
+                    TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) {
+                        Text("查看国务院通知原文")
+                    }
+                }
             }
         }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } })
