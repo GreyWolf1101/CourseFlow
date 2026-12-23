@@ -100,13 +100,17 @@ class WidgetCardRenderTest {
     @Test fun unsupportedHolidayYearHasVisibleWarningWhenCoursesArePresent() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            val futureDate = LocalDate.of(2027, 9, 6)
-            val futureState = state.copy(config = state.config.copy(startDate = futureDate.toString()))
+            val futureDate = LocalDate.of(2028, 9, 4)
+            val futureState = state.copy(
+                config = state.config.copy(startDate = futureDate.toString()),
+                courses = state.courses.take(1),
+            )
             val widget = ScheduleWidgetProvider.render(context, futureState, futureDate, 320, 250)
                 .apply(context, FrameLayout(context))
             assertEquals(View.VISIBLE, widget.findViewById<View>(R.id.widget_grid).visibility)
             assertEquals(View.VISIBLE, widget.findViewById<View>(R.id.widget_more).visibility)
-            assertEquals("2027年节假日安排待更新", widget.findViewById<TextView>(R.id.widget_more).text.toString())
+            assertEquals("共1门课", widget.findViewById<TextView>(R.id.widget_count).text.toString())
+            assertEquals("${futureDate.year}年节假日安排待更新", widget.findViewById<TextView>(R.id.widget_more).text.toString())
         }
     }
 }
