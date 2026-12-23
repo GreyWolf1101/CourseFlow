@@ -16,9 +16,6 @@ data class NationalMakeupDay(
 /**
  * The State Council's published public holidays and adjusted working days.
  * Adjusted working days do not specify which day's lessons a school will teach.
- *
- * 2025: https://www.gov.cn/zhengce/zhengceku/202411/content_6986383.htm
- * 2026: https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm
  */
 object NationalHolidayCalendar {
     private fun holiday(name: String, start: String, end: String = start) =
@@ -45,6 +42,15 @@ object NationalHolidayCalendar {
             holiday("中秋节", "2026-09-25", "2026-09-27"),
             holiday("国庆节", "2026-10-01", "2026-10-07"),
         ),
+        2027 to listOf(
+            holiday("元旦", "2027-01-01", "2027-01-03"),
+            holiday("春节", "2027-02-05", "2027-02-13"),
+            holiday("清明节", "2027-04-03", "2027-04-05"),
+            holiday("劳动节", "2027-05-01", "2027-05-05"),
+            holiday("端午节", "2027-06-09"),
+            holiday("中秋节", "2027-09-15"),
+            holiday("国庆节", "2027-10-01", "2027-10-07"),
+        ),
     )
 
     private val makeupDays = mapOf(
@@ -63,9 +69,24 @@ object NationalHolidayCalendar {
             makeup("2026-09-20", "国庆节"),
             makeup("2026-10-10", "国庆节"),
         ),
+        2027 to listOf(
+            makeup("2027-01-31", "春节"),
+            makeup("2027-02-14", "春节"),
+            makeup("2027-05-08", "劳动节"),
+            makeup("2027-09-26", "国庆节"),
+            makeup("2027-10-09", "国庆节"),
+        ),
+    )
+
+    private val officialNotices = mapOf(
+        2025 to "https://www.gov.cn/zhengce/zhengceku/202411/content_6986383.htm",
+        2026 to "https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm",
+        2027 to "https://www.gov.cn/zhengce/content/202611/content_7085101.htm",
     )
 
     val supportedYears: Set<Int> = holidays.keys.toSet()
+
+    fun officialNoticeUrlFor(year: Int): String? = officialNotices[year]
 
     fun holidaysFor(year: Int): List<HolidayPeriod> = holidays[year].orEmpty()
 

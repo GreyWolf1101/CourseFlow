@@ -148,14 +148,26 @@ class ScheduleWidgetContentTest {
         assertEquals("共1门课", ScheduleWidgetContent.countLabel(plan))
     }
 
+    @Test fun newYearHolidayClearsWidgetLessonsForCrossYearSemester() {
+        val date = LocalDate.of(2027, 1, 1)
+        val crossYearState = state.copy(
+            config = state.config.copy(startDate = "2026-12-28"),
+            courses = listOf(CourseSession(name = "周五课", dayOfWeek = 5, startPeriod = 1)),
+        )
+        val plan = ScheduleCalendar.day(crossYearState, date)
+        assertTrue(ScheduleWidgetContent.courses(crossYearState, date).isEmpty())
+        assertEquals(ScheduleDayKind.HOLIDAY, plan.kind)
+        assertEquals("元旦 · 放假，不用上课", ScheduleWidgetContent.emptyMessage(crossYearState, date))
+    }
+
     @Test fun unsupportedYearShowsVisibleHolidayWarningWithAndWithoutCourses() {
-        val date = LocalDate.of(2027, 9, 6)
+        val date = LocalDate.of(2028, 9, 4)
         val futureState = state.copy(config = state.config.copy(startDate = date.toString()))
         val plan = ScheduleCalendar.day(futureState, date)
         assertEquals(listOf("单周课"), ScheduleWidgetContent.courses(futureState, date).map { it.name })
         assertEquals("假日未更新", ScheduleWidgetContent.statusLabel(futureState, plan))
         val emptyDate = date.plusDays(1)
-        assertTrue(ScheduleWidgetContent.emptyMessage(futureState, emptyDate).contains("2027年节假日安排尚未更新"))
+        assertTrue(ScheduleWidgetContent.emptyMessage(futureState, emptyDate).contains("2028年节假日安排尚未更新"))
         assertFalse(ScheduleWidgetContent.emptyMessage(
             futureState.copy(config = futureState.config.copy(usePublicHolidays = false)), emptyDate,
         ).contains("尚未更新"))
